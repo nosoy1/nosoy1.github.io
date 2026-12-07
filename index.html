@@ -1015,6 +1015,34 @@ a {
   color: var(--gray);
 }
 
+/* 5초 안에 응답이 없어 자동 확인을 건너뛴 도서관 */
+.status--delayed {
+  background: #fff6dd;
+  color: #8a5a00;
+  box-shadow: inset 0 0 0 1px #ead8a6;
+}
+
+.libcard.is-delayed {
+  background: #fffdf4;
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+.delay-note {
+  margin: 10px 2px 0;
+  padding: 10px 13px;
+  border-radius: 13px;
+  background: #fff8e2;
+  border: 1px solid #f0e2b6;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #6b5420;
+}
+
+.delay-note b {
+  color: #8a5a00;
+}
+
 .libcard__hint {
   margin: 7px 0 0;
   font-size: 12px;
@@ -2089,6 +2117,34 @@ window.MOCK = {
       .join(" · ");
   }
 
+  /** 소장 행의 화면 상태. 5초를 넘긴 소스는 note:"delayed" 로 내려온다. */
+  function rowStatus(row) {
+    if (row.note === "delayed") {
+      return {
+        code: "delayed",
+        label: "응답 지연",
+        hint:
+          "5초 안에 응답이 없어 자동 확인을 건너뛰었어요. " +
+          "‘도서관에서 검색’이나 홈페이지에서 직접 확인해 주세요."
+      };
+    }
+    return core.statusOf(row.hasBook, row.loanAvailable);
+  }
+
+  /** 소장 조회 자체가 늦었을 때: 오류 화면 대신 모든 도서관을 "응답 지연"으로 보여 준다. */
+  function delayedHoldings() {
+    var selected = cfg.libraries.filter(function (lib) {
+      return state.selected.indexOf(lib.id) >= 0;
+    });
+    return core.rankLibraries(selected, cfg.origin).map(function (lib) {
+      return { lib: lib, hasBook: "?", loanAvailable: "", note: "delayed" };
+    });
+  }
+
+  function isTimeoutError(err) {
+    return Boolean(err && err.kind === "timeout");
+  }
+
   function directSearchUrl(lib, title) {
     if (!lib) return "";
 
@@ -2195,9 +2251,11 @@ window.MOCK = {
 
   function fetchJson(url) {
     var controller = new AbortController();
+    /* Worker 는 소장 조회를 5초에 끊고 응답 지연으로 돌려준다.
+       브라우저 중단선은 그보다 넉넉해야 "지연"이 오류로 보이지 않는다. */
     var timer = setTimeout(function () {
       controller.abort();
-    }, 12000);
+    }, 15000);
 
     return fetch(url, {
       signal: controller.signal,
@@ -2502,7 +2560,13 @@ window.MOCK = {
           return item.isbn13 === isbn;
         });
         if (!inList) state.books = [book];
-        state.holdings = await getHoldings(book);
+        try {
+          state.holdings = await getHoldings(book);
+        } catch (holdErr) {
+          /* 응답이 너무 늦은 경우엔 오류 화면 대신 "응답 지연" 카드로 안내한다. */
+          if (!isTimeoutError(holdErr)) throw holdErr;
+          state.holdings = delayedHoldings();
+        }
         if (token !== routeToken) return;
         saveSnapshot();
         renderResults();
@@ -2842,6 +2906,9 @@ window.MOCK = {
     var available = rows.filter(function (row) {
       return row.hasBook === "Y" && row.loanAvailable === "Y";
     }).length;
+    var delayed = rows.filter(function (row) {
+      return row.note === "delayed";
+    }).length;
 
     document.title = book.title + " — 책모아";
     window.scrollTo(0, 0);
@@ -2858,7 +2925,14 @@ window.MOCK = {
       strip(book) +
       '<div class="result-head"><span>가까운 도서관 순</span><span>' +
       rows.length +
-      "곳 확인</span></div>" +
+      "곳 확인" +
+      (delayed ? " · " + delayed + "곳 응답 지연" : "") +
+      "</span></div>" +
+      (delayed
+        ? '<p class="delay-note"><b>응답 지연</b> ' +
+          delayed +
+          "곳은 5초 안에 응답이 없어 자동 확인을 건너뛰었어요. 카드의 ‘도서관에서 검색’이나 ‘도서관 홈페이지’에서 최신 소장 정보를 직접 확인해 주세요.</p>"
+        : "") +
       '<div class="libcards">' +
       rows.map(libCard).join("") +
       "</div>" +
@@ -3018,7 +3092,7 @@ window.MOCK = {
 
   function libCard(row) {
     var lib = row.lib;
-    var st = core.statusOf(row.hasBook, row.loanAvailable);
+    var st = rowStatus(row);
     var hint = st.hint;
     if (row.note === "no_libcode") {
       hint = "정보나루에 참여하지 않는 도서관이에요.";
@@ -3042,6 +3116,7 @@ window.MOCK = {
     return (
       '<article class="libcard' +
       (st.code === "missing" ? " is-missing" : "") +
+      (st.code === "delayed" ? " is-delayed" : "") +
       '">' +
       '<div class="libcard__head">' +
       '<span class="badge badge--' +
@@ -3215,7 +3290,7 @@ window.MOCK = {
       try {
         state.holdings = await getHoldings(book);
       } catch (err) {
-        state.holdings = [];
+        state.holdings = isTimeoutError(err) ? delayedHoldings() : [];
       }
     }
     if (token !== undefined && token !== routeToken) return;
@@ -3266,7 +3341,7 @@ window.MOCK = {
 
   function holdingRow(row) {
     var lib = row.lib;
-    var st = core.statusOf(row.hasBook, row.loanAvailable);
+    var st = rowStatus(row);
     var link = lib.homepage
       ? '<a class="link" href="' +
         esc(lib.homepage) +
